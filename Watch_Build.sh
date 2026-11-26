@@ -1,6 +1,4 @@
 #!/bin/bash
-set -e  # Exit on error
-
 if ! command -v gum &> /dev/null; then
    echo "Gum could not be found, Please install Gum"
    exit 5
@@ -29,11 +27,6 @@ if [ ! -x "$CompileScript" ]; then
    exit 4
 fi
 
-if ! gum confirm "Start?"; then
-   echo "Operation Canceled"
-   exit 0
-fi
-
 # Collect existing watch directories
 watch_dirs=()
 for dir in src Source Resource; do
@@ -43,7 +36,7 @@ for dir in src Source Resource; do
 done
 
 if [[ ${#watch_dirs[@]} -eq 0 ]]; then
-   echo "No watchable directories found in : $ProjectRootDir (expected one of: src/ Source/ Resource/ wwwroot/)"
+   echo "No watchable directories found in : $ProjectRootDir | (expected one of: src/ Source/ Resource/)"
    exit 6
 fi
 
@@ -58,6 +51,26 @@ echo "Watching ${watch_dirs[*]} for changes (adaptive polling, max 5s)..."
 previous_hash=$(calculate_hash)
 current_interval=2
 max_interval=5
+PID=0;
+
+# Usage : Launch outPID
+Launch() {
+   local -n outPID=$1
+   setsid "$CompileScript" &
+   outPID=$!;
+}
+
+Cleanup() {
+   if (( PID != 0 )); then
+      kill -- "-$PID" 2>/dev/null || kill "$PID" 2>/dev/null || true
+      wait "$PID" 2>/dev/null || true
+   fi
+}
+trap Cleanup EXIT INT TERM
+
+if [[ $(gum choose "Compile then wait" "Wait for change instead" --header="Choose :") == "Compile then wait" ]]; then
+   Launch PID;
+fi
 
 while true; do
    sleep "$current_interval"
@@ -67,7 +80,10 @@ while true; do
    if [ "$current_hash" != "$previous_hash" ]; then
       clear
       echo "Found a change.. Compiling"
-      "$CompileScript"
+
+      Cleanup
+
+      Launch PID
       previous_hash=$current_hash
       current_interval=2  # Reset to fast polling after change
    else

@@ -28,6 +28,7 @@ function PrintHelp() {
     exit 0
 }
 
+
 if [ $# -eq 0 ]; then
     PrintHelp
 fi
@@ -136,4 +137,6 @@ cd "$DIR" || exit 1
 
 echo -ne "\033]0;$ProjName | Editor\007"
 
-($Editor .)
+"$Editor" .
+
+exec bash

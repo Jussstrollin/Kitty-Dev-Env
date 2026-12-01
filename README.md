@@ -16,6 +16,7 @@ Spins up a complete, tabbed terminal IDE environment in milliseconds—complete 
   * `.dwtignore` support: drop a `.dwtignore` in your project root with `find -path` style globs (e.g. `*/bin/*`, `*/obj/*`, `*.log`) to exclude build artifacts from triggering rebuilds. Editor swap/backup files (`*.swp`, `*~`, `.DS_Store`, …) are always ignored.
   * Duplicate watcher protection: a second instance for the same project exits immediately via `flock`.
   * Debounced: a change must stay stable for one poll interval before compiling, so save-sprees don't spam rebuilds.
+  * Manual compile: press `c` (or Enter/Space) in the Compiler tab anytime to force a rebuild — handy when the watcher can't see the file you care about.
   * Automatically backs off from 2s to 5s when idle to save CPU cycles.
   * Avoids `inotify` buffer overflow, pipe deadlocks, and false triggers caused by atomic swap-file writes in Neovim/VS Code.
   * Compile runs in its own session and is killed as a process group on rebuild; exit codes are reported and `notify-send` fires on failure.

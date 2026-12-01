@@ -98,6 +98,7 @@ calculate_hash() {
 }
 
 echo "Watching ${watch_dirs[*]} for changes (adaptive polling, max 5s)..."
+echo "Press [c] (or Enter/Space) anytime to force a compile"
 
 PIDFILE=$(mktemp /tmp/dwt-build-XXXXXX.pid)
 rm -f "$PIDFILE"
@@ -154,7 +155,24 @@ if [[ $(gum choose "Compile then wait" "Wait for change instead" --header="Choos
 fi
 
 while true; do
-   sleep "$current_interval"
+   # Wait for the poll interval ; pressing c / Enter / Space wakes us early
+   # and forces a compile (works around not being able to watch per-file)
+   key=""
+   if [[ -t 0 ]]; then
+      read -t "$current_interval" -n 1 key 2>/dev/null || true
+   else
+      sleep "$current_interval"
+   fi
+
+   if [[ "$key" == "c" || "$key" == "C" || "$key" == $'\n' || "$key" == " " ]]; then
+      echo "Manual compile triggered"
+      Cleanup
+      Launch LAUNCH_PID
+      previous_hash=$(calculate_hash)
+      pending_hash=""
+      current_interval=2
+      continue
+   fi
 
    current_hash=$(calculate_hash)
 

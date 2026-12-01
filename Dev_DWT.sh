@@ -4,30 +4,40 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ProjName="Project"
-DIR="Empty"
-CompScript="Empty"
-Log="Empty"
-Editor="Empty"
+DIR=""
+CompScript=""
+Log=""
+Editor=""
 
-AiCommand="Empty"
-AiSession="Empty"
+AiCommand=""
 
 function PrintHelp() {
-    echo -e "Usage : ./Script.sh [-flag ARG...] [...]
-        Required : 
-            -r | --Root : the ABSOLUTE path to project root directory 
-            -c | --CompileScript : the ABSOLUTE Path to project Compile Script 
-            -e | --Editor : the editor command, Preferrably a terminal editor.
-        Optional : 
-            -l | --LogFile : the ABSOLUTE path to project log file 
-            -n | --Name : the name that will be used for the tabs. 
-            -ai | --AI : the CLI chatbot you want to use, for example : '--AI agy --conversation=3c374e40-b3a0-493d-a4a5-f413d0e11f08'
-        Info : 
-            -h | --help : prints this message. 
-    "
+    cat <<'EOF'
+Usage : ./Dev_DWT.sh [-flag ARG] [...]
+    Required :
+        -c | --CompileScript : path to the project compile script (relative paths ok)
+        -e | --Editor        : editor command line, e.g. 'nvim' or 'nvim --clean'
+    Optional :
+        -r | --Root    : project root directory (default: current directory)
+        -l | --LogFile : path to project log file (does not need to exist yet)
+        -n | --Name    : name used for the tab titles (default: Project)
+        -ai | --AI     : AI command line for the chat tab, e.g. -ai "agy --conversation=abc123"
+        -h | --help    : prints this message.
+EOF
     exit 0
 }
 
+# Resolve a path to absolute without requiring it to exist
+ResolvePath() {
+    local p="$1"
+    [[ "$p" == /* ]] || p="$PWD/$p"
+    realpath -m -- "$p"
+}
+
+Fail() {
+    echo "Error : $1"
+    exit "${2:-1}"
+}
 
 if [ $# -eq 0 ]; then
     PrintHelp
@@ -57,8 +67,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         -ai | --AI)
             AiCommand=$2
-            AiSession=$3
-            shift 3
+            shift 2
             ;;
         -h | --help)
             PrintHelp
@@ -67,69 +76,98 @@ while [[ $# -gt 0 ]]; do
             echo "Unknown Option $1"
             exit 1
             ;;
-        esac
+    esac
 done
 
-if [[ $DIR == "Empty" || $CompScript == "Empty" || $Editor == "Empty" ]]; then
-    echo "Root, CompScript, or Editor MUST be provided, see -h | --help"
-    exit 5
+if [[ -z "$CompScript" || -z "$Editor" ]]; then
+    Fail "CompileScript and Editor MUST be provided, see -h | --help" 5
 fi
 
+# Default root = current directory
+DIR="${DIR:-$PWD}"
+DIR=$(ResolvePath "$DIR")
+CompScript=$(ResolvePath "$CompScript")
+
 if [ ! -d "$DIR" ]; then
-    echo "$DIR is an invalid directory!"
-    exit 2
+    Fail "$DIR is an invalid directory!" 2
 fi
 
 if [ ! -f "$CompScript" ]; then
-    echo "$CompScript is an invalid file!"
-    exit 2
+    Fail "$CompScript is an invalid file!" 2
 fi
 
 if [ ! -x "$CompScript" ]; then
-    echo "$CompScript is NOT an executable file!"
-    exit 3
+    Fail "$CompScript is NOT an executable file!" 3
 fi
 
-if [[ "$Log" != "Empty" ]]; then
-    if [ ! -f "$Log" ]; then
-        echo "$Log is not a valid log file!"
-        exit 2
+if [[ -n "$Log" ]]; then
+    Log=$(ResolvePath "$Log")
+    if [ -d "$Log" ]; then
+        Fail "$Log is a directory, not a log file!" 2
+    fi
+    if [ ! -d "$(dirname "$Log")" ]; then
+        Fail "Parent directory of $Log does not exist!" 2
     fi
 fi
 
-if ! command -v "$Editor" &> /dev/null; then
-    echo "$Editor is not a callable editor!"
-    exit 4
+EditorCmd="${Editor%%[[:space:]]*}"
+if ! command -v "$EditorCmd" &> /dev/null; then
+    Fail "$EditorCmd is not a callable editor!" 4
+fi
+
+# Preflight : we need a working kitty remote control before spawning tabs
+if [[ -z "${KITTY_WINDOW_ID:-}" ]]; then
+    Fail "Dev_DWT must be run inside a kitty terminal" 6
+fi
+
+if ! command -v kitty &> /dev/null; then
+    Fail "kitty not found in PATH" 6
+fi
+
+if ! kitty @ ls > /dev/null 2>&1; then
+    Fail "kitty remote control unavailable, set 'allow_remote_control yes' in kitty.conf" 6
+fi
+
+if ! command -v gum &> /dev/null; then
+    Fail "gum is required by Watch_Build.sh, please install it" 6
+fi
+
+if [[ -n "$Log" ]] && ! command -v bat &> /dev/null; then
+    Fail "bat is required to watch the log file, please install it" 6
 fi
 
 kitty @ launch \
 	--type=tab \
+	--dont-take-focus \
 	--title "$ProjName | TERM" \
 	--cwd="$DIR" \
 	bash -c "clear; echo 'Heres your terminal dawg'; exec bash";
 
 kitty @ launch \
 	--type=tab \
+	--dont-take-focus \
 	--title "$ProjName | Compiler" \
 	--cwd="$DIR" \
 	bash -c 'clear; "$1" "$2" "$3"; exec bash' _ \
 		"$SCRIPT_DIR/Watch_Build.sh" "$CompScript" "$DIR";
 
-if [[ $Log != "Empty" ]]; then
+if [[ -n "$Log" ]]; then
     kitty @ launch \
         --type=tab \
+        --dont-take-focus \
         --title "$ProjName | Log view" \
         --cwd="$DIR" \
         bash -c 'clear; "$1" "$2"; exec bash' _ \
             "$SCRIPT_DIR/Watch_Log.sh" "$Log";
 fi
 
-if [[ $AiCommand != "Empty" ]]; then
+if [[ -n "$AiCommand" ]]; then
     kitty @ launch \
         --type=tab \
+        --dont-take-focus \
         --title "$ProjName | Ai Chat" \
         --cwd="$DIR" \
-        bash -c "clear; $AiCommand $AiSession; exec bash";
+        bash -c "clear; $AiCommand; exec bash";
 fi
 
 # Set current Tab to the editor
@@ -137,6 +175,6 @@ cd "$DIR" || exit 1
 
 echo -ne "\033]0;$ProjName | Editor\007"
 
-"$Editor" .
+bash -c "$Editor ."
 
 exec bash

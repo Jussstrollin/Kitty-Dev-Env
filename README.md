@@ -12,14 +12,18 @@ Spins up a complete, tabbed terminal IDE environment in milliseconds—complete 
 
 * **Instant Multi-Tab Orchestration:** One command launches your Shell, Auto-Compiler, Live Log Viewer, optional AI Chat, and Editor into organized, named Kitty tabs.
 * **Adaptive SHA-256 File Watching:** Watches source trees for changes using cryptographically accurate checksums.
-  * Scans `./src/`, `./Source/`, and `./Resources/` for file changes.
+  * Scans `./src/`, `./Source/`, `./Resource/`, and `./Resources/` for file changes (whichever exist).
+  * `.dwtignore` support: drop a `.dwtignore` in your project root with `find -path` style globs (e.g. `*/bin/*`, `*/obj/*`, `*.log`) to exclude build artifacts from triggering rebuilds.
+  * Debounced: a change must stay stable for one poll interval before compiling, so save-sprees don't spam rebuilds.
   * Automatically backs off from 2s to 5s when idle to save CPU cycles.
   * Avoids `inotify` buffer overflow, pipe deadlocks, and false triggers caused by atomic swap-file writes in Neovim/VS Code.
-  * Plus my Compile Script needed gum to work so I had to manually concoc this mess
-* **Live Cool Logs:** Used With bat, it automatically clears the screen on Log Tab whenever changes occur without locking file descriptors.
-* **Editor & Language Agnostic:** Works with **Neovim, Helix, Vim, Micro, or Nano**, and any language that can run a build script (`dotnet`, `cargo`, `make`, `gcc`, `zig`, `go`).
-* **Optional AI Chat Tab:** Spawn a tab running any CLI chatbot (e.g. `agy`, `gemini`) alongside your workspace with `-ai`.
-* **Defensive Shell Design:** Full POSIX flag parsing (`-r`, `-c`, `-l`, `-e`, `-n`, `-ai`), executable bit validation (`-x`), path checks, and clean exit codes.
+  * Compile runs in its own session and is killed as a process group on rebuild; exit codes are reported and `notify-send` fires on failure.
+* **Live Cool Logs:** Streams only new log bytes through `bat` (append-style, like `tail -f`) without locking file descriptors or re-dumping the whole file. Waits for the log file to be created if it doesn't exist yet.
+* **Editor & Language Agnostic:** Works with **Neovim, Helix, Vim, Micro, or Nano** (including multi-word commands like `nvim --clean`), and any language that can run a build script (`dotnet`, `cargo`, `make`, `gcc`, `zig`, `go`).
+* **Optional AI Chat Tab:** Spawn a tab running any CLI chatbot command (e.g. `agy --conversation=...`) alongside your workspace with `-ai`.
+* **Relative Paths Welcome:** `-r`, `-c`, and `-l` all accept relative paths (resolved against your current directory). `-r` defaults to the current directory if omitted.
+* **Non-Intrusive Tabs:** Spawned tabs use `--dont-take-focus`, so your editor tab keeps focus.
+* **Defensive Shell Design:** Flag parsing, executable bit validation (`-x`), path checks, kitty preflight (remote control, `gum`, `bat`), and clean exit codes.
 
 ---
 
@@ -63,7 +67,7 @@ Ensure you have the following installed on your system:
   ```
 * **Coreutils** (`sha256sum`, `find`, `sort`, `cut` — standard on all Linux distros)
 
-* **NOTE** CompileScript provided requires GUM as MY compile script uses it, youre a big boy now, you can edit it out.
+* **NOTE** `Watch_Build.sh` requires **gum** for its compile prompt.
 
 > [!NOTE]  
 > Kitty must allow remote control. Ensure this line is present in `~/.config/kitty/kitty.conf`:  
@@ -72,7 +76,7 @@ Ensure you have the following installed on your system:
 > ```
 
 > [!IMPORTANT]
-> `Watch_Build.sh` requires both a `src/` **and** a `Resources/` subdirectory to exist inside your project root at startup, or it will exit with an error.
+> `Watch_Build.sh` needs **at least one** of `src/`, `Source/`, `Resource/`, or `Resources/` to exist inside your project root, or it will exit with an error. If your build writes artifacts inside those directories, add patterns for them to `.dwtignore` (see below) or you'll get a rebuild loop.
 
 ---
 
@@ -101,22 +105,32 @@ Ensure you have the following installed on your system:
 ## Usage
 
 ```bash
-./Dev_DWT.sh -r <PROJECT_ROOT> -c <COMPILE_SCRIPT> -e <EDITOR> [-l <LOG_FILE>] [-n <NAME>] [-ai <COMMAND> <SESSION_ARGS>]
+./Dev_DWT.sh -c <COMPILE_SCRIPT> -e <EDITOR> [-r <PROJECT_ROOT>] [-l <LOG_FILE>] [-n <NAME>] [-ai "<AI COMMAND LINE>"]
 ```
 
 ### Options
 
 | Flag | Argument | Description | Required? |
 | :--- | :--- | :--- | :---: |
-| `-r`, `--Root` | `/path/to/project` | Absolute path to your project root | **Yes** |
-| `-c`, `--CompileScript` | `/path/to/build.sh` | Absolute path to your executable compile script | **Yes** |
-| `-e`, `--Editor` | `nvim` / `hx` / `vim` | Terminal editor command (must be in `$PATH`) | **Yes** |
-| `-l`, `--LogFile` | `/path/to/Latest.log`| Absolute path to your application's output log | No |
+| `-c`, `--CompileScript` | `Compile.sh` | Path to your executable compile script (relative ok) | **Yes** |
+| `-e`, `--Editor` | `nvim` / `nvim --clean` | Editor command line (first word must be in `$PATH`) | **Yes** |
+| `-r`, `--Root` | `.` / `/path/to/project` | Project root directory (default: current directory) | No |
+| `-l`, `--LogFile` | `Latest.log` | Path to your application's output log (created on demand if missing) | No |
 | `-n`, `--Name` | `"MyProject"` | Custom prefix for Kitty tab titles (Default: `Project`) | No |
-| `-ai`, `--AI` | `<command> <args>` | CLI chatbot command + session args to open in a dedicated AI tab | No |
+| `-ai`, `--AI` | `"agy --conversation=..."` | Full AI command line to open in a dedicated AI tab (quote it) | No |
 | `-h`, `--help` | — | Display the help menu and exit | No |
 
----
+### `.dwtignore`
+
+Place a `.dwtignore` file in your project root to exclude paths from the build watcher. Each line is a `find -path` style glob matched against the full path — `*` matches across `/`:
+
+```
+# .dwtignore
+*/bin/*
+*/obj/*
+*.log
+Latest.log
+```
 
 ### Example
 
@@ -124,21 +138,21 @@ How i Use mine (its shoved in an alias in zsh):
 
 ```bash
 ./Dev_DWT.sh \
-  -r /home/user/Projects/DefenseWithTowers \
-  -c /home/user/Projects/DefenseWithTowers/Compile.sh \
-  -l /home/user/Projects/DefenseWithTowers/Latest.log \
+  -r ~/Projects/DefenseWithTowers \
+  -c ~/Projects/DefenseWithTowers/Compile.sh \
+  -l ~/Projects/DefenseWithTowers/Latest.log \
   -e nvim \
   -n "DWT"
 ```
 
-With an AI tab (e.g. resuming an AGY conversation):
+With an AI tab :
 ```bash
 ./Dev_DWT.sh \
-  -r /home/user/Projects/DefenseWithTowers \
-  -c /home/user/Projects/DefenseWithTowers/Compile.sh \
+  -r ~/Projects/DefenseWithTowers \
+  -c ~/Projects/DefenseWithTowers/Compile.sh \
   -e nvim \
   -n "DWT" \
-  -ai agy --conversation=3c374e40-b3a0-493d-a4a5-f413d0e11f08
+  -ai "agy --conversation=3c374e40-b3a0-493d-a4a5-f413d0e11f08"
 ```
 
 ---

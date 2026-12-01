@@ -34,6 +34,18 @@ if [ ! -x "$CompileScript" ]; then
    exit 4
 fi
 
+# Prevent duplicate watchers for the same project
+if ! command -v flock &> /dev/null; then
+   echo "flock could not be found, please install util-linux"
+   exit 7
+fi
+LOCKFILE="${XDG_RUNTIME_DIR:-/tmp}/dwt-$(printf '%s' "$ProjectRootDir" | sha256sum | cut -c1-16).lock"
+exec 9>"$LOCKFILE"
+if ! flock -n 9; then
+   echo "Another Watch_Build is already running for : $ProjectRootDir"
+   exit 7
+fi
+
 # Collect existing watch directories
 watch_dirs=()
 for dir in src Source Resource Resources; do
@@ -47,10 +59,24 @@ if [[ ${#watch_dirs[@]} -eq 0 ]]; then
    exit 6
 fi
 
+# Built-in ignores : editor swap/backup files should never trigger a build
+default_ignore_args=(
+   -not -path '*~'
+   -not -path '*.swp'
+   -not -path '*.swo'
+   -not -path '*.tmp'
+   -not -path '*.temp'
+   -not -path '*.bak'
+   -not -path '*.orig'
+   -not -path '*.DS_Store'
+   -not -path '*Thumbs.db'
+)
+
 # Load ignore patterns from .dwtignore in the project root.
 # Each non-empty, non-comment line is a 'find -path' style glob matched
 # against the full path, e.g. :  */bin/*   */obj/*   *.log   Latest.log
 ignore_args=()
+user_patterns=0
 IGNORE_FILE="$ProjectRootDir/.dwtignore"
 if [[ -f "$IGNORE_FILE" ]]; then
    while IFS= read -r line || [[ -n "$line" ]]; do
@@ -59,19 +85,16 @@ if [[ -f "$IGNORE_FILE" ]]; then
       line="${line%"${line##*[![:space:]]}"}"
       [[ -z "$line" ]] && continue
       ignore_args+=(-not -path "$line")
+      user_patterns=$((user_patterns + 1))
    done < "$IGNORE_FILE"
-   if [[ ${#ignore_args[@]} -gt 0 ]]; then
-      echo "Loaded $(( ${#ignore_args[@]} / 2 )) ignore pattern(s) from .dwtignore"
-   fi
+   [[ $user_patterns -gt 0 ]] && echo "Loaded $user_patterns ignore pattern(s) from .dwtignore"
 fi
 
 # Function to calculate hash of directory contents
 calculate_hash() {
-   if [[ ${#ignore_args[@]} -gt 0 ]]; then
-      find "${watch_dirs[@]}" -type f "${ignore_args[@]}" -exec sha256sum {} + 2>/dev/null
-   else
-      find "${watch_dirs[@]}" -type f -exec sha256sum {} + 2>/dev/null
-   fi | sort | sha256sum | cut -d' ' -f1
+   find "${watch_dirs[@]}" -type f \
+      "${default_ignore_args[@]}" "${ignore_args[@]}" \
+      -exec sha256sum {} + 2>/dev/null | sort | sha256sum | cut -d' ' -f1
 }
 
 echo "Watching ${watch_dirs[*]} for changes (adaptive polling, max 5s)..."
@@ -121,7 +144,10 @@ Cleanup() {
       wait "$LAUNCH_PID" 2>/dev/null || true
    fi
 }
-trap 'Cleanup; rm -f "$PIDFILE"' EXIT INT TERM
+trap 'Cleanup; rm -f "$PIDFILE"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 if [[ $(gum choose "Compile then wait" "Wait for change instead" --header="Choose :") == "Compile then wait" ]]; then
    Launch LAUNCH_PID

@@ -13,7 +13,8 @@ Spins up a complete, tabbed terminal IDE environment in milliseconds—complete 
 * **Instant Multi-Tab Orchestration:** One command launches your Shell, Auto-Compiler, Live Log Viewer, optional AI Chat, and Editor into organized, named Kitty tabs.
 * **Adaptive SHA-256 File Watching:** Watches source trees for changes using cryptographically accurate checksums.
   * Scans `./src/`, `./Source/`, `./Resource/`, and `./Resources/` for file changes (whichever exist).
-  * `.dwtignore` support: drop a `.dwtignore` in your project root with `find -path` style globs (e.g. `*/bin/*`, `*/obj/*`, `*.log`) to exclude build artifacts from triggering rebuilds.
+  * `.dwtignore` support: drop a `.dwtignore` in your project root with `find -path` style globs (e.g. `*/bin/*`, `*/obj/*`, `*.log`) to exclude build artifacts from triggering rebuilds. Editor swap/backup files (`*.swp`, `*~`, `.DS_Store`, …) are always ignored.
+  * Duplicate watcher protection: a second instance for the same project exits immediately via `flock`.
   * Debounced: a change must stay stable for one poll interval before compiling, so save-sprees don't spam rebuilds.
   * Automatically backs off from 2s to 5s when idle to save CPU cycles.
   * Avoids `inotify` buffer overflow, pipe deadlocks, and false triggers caused by atomic swap-file writes in Neovim/VS Code.
@@ -162,7 +163,8 @@ With an AI tab :
 ```mermaid
 flowchart TD
     Launch["./Dev_DWT.sh"] --> Check{"Validate Paths & Executable Bits"}
-    Check -->|Valid| Tabs["Kitty IPC: Spawn Background Tabs"]
+    Check --> Pre{"Preflight: kitty, remote control, gum, bat"}
+    Pre -->|Valid| Tabs["Kitty IPC: Spawn Tabs (--dont-take-focus)"]
     
     Tabs --> T1["Tab: TERM (always)"]
     Tabs --> T2["Tab: Compiler (always)"]
@@ -174,20 +176,28 @@ flowchart TD
     T4 -->|Yes| SpawnAI["Tab: AI Chat Command"]
     T4 -->|No| SkipAI["(no AI tab)"]
 
-    Launch --> Ed["Tab 0: Open $EDITOR in Root"]
+    Launch --> Ed["Editor opens in current tab (keeps focus)"]
     
     subgraph Watch_Build Loop
-        T2 --> HashB["Calculate SHA-256 of src/ Source/ Resources/"]
-        HashB --> CompB{"Hash Changed?"}
-        CompB -->|Yes| RunBuild["Execute CompileScript & Reset to 2s"]
+        T2 --> LockB{"flock: already watching?"}
+        LockB -->|Yes| ExitB["Exit : duplicate watcher"]
+        LockB -->|No| HashB["SHA-256 of src/ Source/ Resource/ Resources/"]
+        HashB --> ExB["minus .dwtignore + built-in swap/backup patterns"]
+        ExB --> CompB{"Hash Changed?"}
         CompB -->|No| BackoffB["Adaptive Backoff (up to 5s)"]
+        CompB -->|Yes| PendB{"Stable for 1 poll?"}
+        PendB -->|No| PendB2["Record pending hash, repoll"]
+        PendB -->|Yes| RunBuild["Kill old compile group, run CompileScript"]
+        RunBuild --> StatB["Report exit code / notify-send on failure"]
     end
 
     subgraph Watch_Log Loop
-        SpawnLog --> HashL["Calculate Log SHA-256"]
-        HashL --> CompL{"Log Changed?"}
-        CompL -->|Yes| PrintLog["bat --pager=none LogFile"]
-        CompL -->|No| BackoffL["Sleep & Poll"]
+        SpawnLog --> WaitL{"Log file exists?"}
+        WaitL -->|No| WaitL
+        WaitL -->|Yes| HashL["Fingerprint: size + SHA-256 of last 1MiB"]
+        HashL --> CompL{"Changed?"}
+        CompL -->|No| BackoffL["Sleep & Poll (1-3s)"]
+        CompL -->|Yes| StreamL["bat only the new bytes (append-style)"]
     end
 ```
 

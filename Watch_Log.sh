@@ -27,6 +27,9 @@ done
 ext="${LogPath##*.}"
 tmp=$(mktemp --suffix=".$ext") || exit 1
 trap 'rm -f "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Fingerprint = file size + sha256 of the last 1MiB (bounded cost on huge logs)
 fingerprint() {
